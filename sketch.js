@@ -13,6 +13,12 @@ let positionHistory = [];
 const historySize = 10; // Number of frames to average
 const smoothingFactor = 0.7; // 0 = no smoothing, 1 = max smoothing
 
+// Tracking-loss grace period: briefly missed frames (a flicker in the
+// model's prediction) shouldn't reset smoothing/position state, or the
+// stroke breaks constantly while gliding.
+let handLostFrames = 0;
+const maxHandLostFrames = 8;
+
 // Color palettes
 const colorPalettes = [
   { name: "Purple", color: [150, 50, 200] },
@@ -122,11 +128,21 @@ function draw() {
       prevIndexPos = null;
       positionHistory = [];
       smoothedPos = null;
+      handLostFrames = 0;
     } else {
+      handLostFrames = 0;
+
       let indexTip = hand[8];
-      // Map video coordinates (640x480) to full canvas size and mirror horizontally
-      let rawX = map(indexTip[0], 0, 640, width, 0);
-      let rawY = map(indexTip[1], 0, 480, 0, height);
+      // Handpose landmarks are in the video's native capture resolution,
+      // which can differ from the display size set via video.size(). Using
+      // the wrong source range here scales finger movement incorrectly and
+      // makes frame-to-frame jumps look much bigger than they really are.
+      let vidW = video.elt.videoWidth || 640;
+      let vidH = video.elt.videoHeight || 480;
+
+      // Map video coordinates to full canvas size and mirror horizontally
+      let rawX = map(indexTip[0], 0, vidW, width, 0);
+      let rawY = map(indexTip[1], 0, vidH, 0, height);
 
       let rawPos = createVector(rawX, rawY);
 
@@ -166,8 +182,11 @@ function draw() {
       if (prevIndexPos) {
         let distance = p5.Vector.dist(currentPos, prevIndexPos);
 
-        // Draw continuously if not jumping too far (prevents broken lines)
-        if (distance < 50) {
+        // Draw continuously if not jumping too far (guards against real
+        // teleports, e.g. hand tracking snapping to a different hand).
+        // Scaled to canvas size so a fast glide isn't mistaken for a jump.
+        let maxJumpDistance = dist(0, 0, width, height) * 0.12;
+        if (distance < maxJumpDistance) {
           let [r, g, b] = colorPalettes[currentColor].color;
 
           // Draw on permanent layer with smooth line
@@ -198,10 +217,15 @@ function draw() {
       circle(x, y, 10);
     }
   } else {
-    // Keep previous position if no hand detected briefly to avoid gaps
-    if (positionHistory.length > 0) {
+    // Keep previous position if no hand detected briefly to avoid gaps.
+    // Only reset smoothing/position state once the hand has been missing
+    // for several consecutive frames, so a single dropped detection
+    // (common while gliding quickly) doesn't cut the stroke.
+    handLostFrames++;
+    if (handLostFrames > maxHandLostFrames) {
       positionHistory = [];
       smoothedPos = null;
+      prevIndexPos = null;
     }
     particles = [];
   }
